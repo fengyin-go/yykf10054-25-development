@@ -1,6 +1,8 @@
-"""业务路由汇总：所有模块共用一套资源路由，由领域服务完成分派。"""
+"""业务路由汇总：通用资源路由 + 纠错核收流程路由（固定路径需优先匹配）。"""
 from __future__ import annotations
 
-from app.routers import resource
+from app.routers import resource, workflow
 
-ROUTERS = [resource]
+# workflow 包含 /api/feedback/receipts 等固定路径，必须排在通用
+# /api/{module}/{entry_id} 资源路由之前注册。
+ROUTERS = [workflow, resource]

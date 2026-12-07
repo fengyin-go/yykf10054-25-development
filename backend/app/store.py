@@ -14,6 +14,7 @@ class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # 活动事务令牌：{"db": 连接, "records": {模块名: 快照行列表}}
         self.active = ContextVar("workbench_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
@@ -31,19 +32,31 @@ class Store:
         return sqlite3.connect(self.path, timeout=10)
 
     @contextmanager
-    def edit(self, module):
+    def edit_many(self, modules):
+        """一个事务内同时持有多个模块的快照，退出时统一落库。
+
+        领域流程（批量核收、撤回联动、训练台账）需要在同一业务动作里
+        改写纠错、凭据、批次和训练样本，避免跨连接嵌套写锁。
+        """
+        names = list(dict.fromkeys(modules))
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            records = {name: self.read(db, name) for name in names}
+            token = self.active.set({"db": db, "records": records})
             try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                yield records
+                for name, rows in records.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(rows, ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
+
+    @contextmanager
+    def edit(self, module):
+        with self.edit_many([module]) as records:
+            yield records[module]
 
     @staticmethod
     def read(db, module):
@@ -58,8 +71,10 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            records = active["records"]
+            if module in records:
+                return records[module]
+            return self.read(active["db"], module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

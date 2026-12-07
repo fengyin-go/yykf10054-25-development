@@ -10,9 +10,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routers import ROUTERS
+from app.scenario import ensure_scenario
+from app.services import service_for
 from app.store import store
 
 app = FastAPI(title="故障诊断台", version="1.0.0")
+
+# 启动即补齐批量核收端到端场景的真实样本（幂等，不覆盖流程状态）。
+ensure_scenario()
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,8 +35,14 @@ def health() -> dict[str, object]:
 
 @app.get("/api/overview")
 def overview() -> dict[str, object]:
-    """运营概览：把各业务模块的待处理量汇总成看板卡片。"""
-    return store.overview()
+    """运营概览：把各业务模块的待处理量汇总成看板卡片。
+
+    feedback_batch / feedback_receipt 是纠错流程的内部台账集合，
+    不对应左侧导航的业务模块，因此不在概览模块表中露出。
+    """
+    data = store.overview()
+    data["modules"] = [m for m in data["modules"] if service_for(m["name"]) is not None]
+    return data
 
 
 # 资源路由含 /api/{module}，必须放在 health / overview 之后注册，
